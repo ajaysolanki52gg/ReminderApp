@@ -7,6 +7,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonDeserializer
 import com.google.gson.JsonSerializer
 import com.reminderapp.data.repository.ReminderRepository
+import com.reminderapp.domain.model.RecurrenceType
 import com.reminderapp.domain.model.Reminder
 import com.reminderapp.domain.model.ReminderStatus
 import com.reminderapp.scheduler.ReminderScheduler
@@ -77,10 +78,17 @@ class BackupRestoreManager @Inject constructor(
             val remindersToInsert = importedReminders.map { it.copy(id = 0) }
             val newIds = repository.insertReminders(remindersToInsert)
 
-            // 4. Schedule active reminders with their new IDs
+            // 4. Schedule active reminders with their new IDs (or catch up / mark missed if overdue)
+            val now = LocalDateTime.now()
             remindersToInsert.zip(newIds).forEach { (reminder, newId) ->
                 if (reminder.status == ReminderStatus.ACTIVE) {
-                    scheduler.schedule(reminder.copy(id = newId))
+                    val restored = reminder.copy(id = newId)
+                    when {
+                        restored.nextTriggerTime.isAfter(now) -> scheduler.schedule(restored)
+                        restored.recurrenceType != RecurrenceType.NONE ->
+                            scheduler.rescheduleRecurring(restored)
+                        else -> repository.updateStatus(newId, ReminderStatus.MISSED)
+                    }
                 }
             }
 

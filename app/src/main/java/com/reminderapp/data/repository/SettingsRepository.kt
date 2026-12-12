@@ -16,10 +16,26 @@ import javax.inject.Singleton
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
+enum class ThemePalette(val label: String) {
+    GLASS("Liquid Glass"),
+    OCEAN("Ocean Teal"),
+    INDIGO("Indigo"),
+    COASTAL("Terracotta"),
+    DYNAMIC("Dynamic")
+}
+
 data class AppSettings(
     val defaultNotificationMode: NotificationMode = NotificationMode.NOTIFICATION,
     val defaultSnoozeDuration: Int = 10, // minutes
-    val speechLanguage: String = ""
+    val speechLanguage: String = "",
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themePalette: ThemePalette = ThemePalette.GLASS
 )
 
 @Singleton
@@ -27,16 +43,27 @@ class SettingsRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val DEFAULT_MODE = stringPreferencesKey("default_notification_mode")
-    private val DEFAULT_SNOOZE = intPreferencesKey("default_snooze_duration")
+    private val DEFAULT_SNOZE = intPreferencesKey("default_snooze_duration")
     private val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
+    private val THEME_MODE = stringPreferencesKey("theme_mode")
+    private val THEME_PALETTE = stringPreferencesKey("theme_palette")
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        val mode = prefs[DEFAULT_MODE]?.let { raw ->
+            runCatching { NotificationMode.valueOf(raw) }.getOrNull()
+        } ?: NotificationMode.NOTIFICATION
+        val themeMode = prefs[THEME_MODE]?.let { raw ->
+            runCatching { ThemeMode.valueOf(raw) }.getOrNull()
+        } ?: ThemeMode.SYSTEM
+        val themePalette = prefs[THEME_PALETTE]?.let { raw ->
+            runCatching { ThemePalette.valueOf(raw) }.getOrNull()
+        } ?: ThemePalette.GLASS
         AppSettings(
-            defaultNotificationMode = NotificationMode.valueOf(
-                prefs[DEFAULT_MODE] ?: NotificationMode.NOTIFICATION.name
-            ),
-            defaultSnoozeDuration = prefs[DEFAULT_SNOOZE] ?: 10,
-            speechLanguage = prefs[SPEECH_LANGUAGE] ?: ""
+            defaultNotificationMode = mode,
+            defaultSnoozeDuration = prefs[DEFAULT_SNOZE] ?: 10,
+            speechLanguage = prefs[SPEECH_LANGUAGE] ?: "",
+            themeMode = themeMode,
+            themePalette = themePalette
         )
     }
 
@@ -45,10 +72,18 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun setDefaultSnoozeDuration(minutes: Int) {
-        context.dataStore.edit { it[DEFAULT_SNOOZE] = minutes }
+        context.dataStore.edit { it[DEFAULT_SNOZE] = minutes }
     }
 
     suspend fun setSpeechLanguage(languageTag: String) {
         context.dataStore.edit { it[SPEECH_LANGUAGE] = languageTag }
+    }
+
+    suspend fun setThemeMode(themeMode: ThemeMode) {
+        context.dataStore.edit { it[THEME_MODE] = themeMode.name }
+    }
+
+    suspend fun setThemePalette(themePalette: ThemePalette) {
+        context.dataStore.edit { it[THEME_PALETTE] = themePalette.name }
     }
 }

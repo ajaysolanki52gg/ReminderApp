@@ -5,6 +5,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -23,15 +25,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reminderapp.domain.model.*
+import com.reminderapp.ui.theme.LocalIsGlassTheme
 import com.reminderapp.ui.theme.StatusColors
+import com.reminderapp.ui.theme.glassBorder
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 @Composable
-private fun MetaBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String?) {
+private fun MetaBadge(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String?,
+    modifier: Modifier = Modifier
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
             .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -48,16 +56,20 @@ private fun MetaBadge(icon: androidx.compose.ui.graphics.vector.ImageVector, lab
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSecondaryContainer
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReminderCard(
     reminder: Reminder,
+    currentTime: LocalDateTime = LocalDateTime.now(),
     onTap: () -> Unit,
     onMarkComplete: (() -> Unit)?,
     onDelete: () -> Unit,
@@ -69,9 +81,11 @@ fun ReminderCard(
     
     val isCompleted = reminder.status == ReminderStatus.COMPLETED
     val isMissed = reminder.status == ReminderStatus.MISSED
-    
-    val (dateTimeText, relativeTimeText) = remember(reminder.reminderDateTime, reminder.status) {
-        formatReminderDateTime(reminder.reminderDateTime, reminder.status)
+    val isGlass = LocalIsGlassTheme.current
+
+    val minuteBucket = remember(currentTime) { currentTime.withSecond(0).withNano(0) }
+    val (dateTimeText, relativeTimeText) = remember(reminder.reminderDateTime, reminder.status, minuteBucket) {
+        formatReminderDateTime(reminder.reminderDateTime, reminder.status, currentTime)
     }
 
     val accentColor = when {
@@ -100,7 +114,11 @@ fun ReminderCard(
                 containerColor = if (isCompleted) MaterialTheme.colorScheme.surfaceContainerLow
                 else MaterialTheme.colorScheme.surfaceContainerLowest
             ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            border = if (isGlass) {
+                glassBorder()
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            },
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Row(
@@ -167,23 +185,30 @@ fun ReminderCard(
 
                     Spacer(Modifier.height(4.dp))
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = dateTimeText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isMissed) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+                            maxLines = 1,
+                            color = if (isMissed) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         )
                         if (reminder.recurrenceType != RecurrenceType.NONE) {
                             MetaBadge(
                                 icon = Icons.Default.Repeat,
-                                label = reminder.recurrenceLabel()
+                                label = reminder.recurrenceLabel(),
+                                modifier = Modifier.align(Alignment.CenterVertically)
                             )
                         }
                         if (reminder.notificationMode == NotificationMode.ALARM) {
-                            MetaBadge(icon = Icons.Default.Alarm, label = null)
+                            MetaBadge(
+                                icon = Icons.Default.Alarm,
+                                label = null,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
                         }
                     }
 
@@ -216,6 +241,8 @@ fun ReminderCard(
                             text = relativeTimeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -270,8 +297,11 @@ fun ReminderCard(
     }
 }
 
-private fun formatReminderDateTime(dateTime: LocalDateTime, status: ReminderStatus): Pair<String, String?> {
-    val now = LocalDateTime.now()
+private fun formatReminderDateTime(
+    dateTime: LocalDateTime,
+    status: ReminderStatus,
+    now: LocalDateTime = LocalDateTime.now()
+): Pair<String, String?> {
     val today = now.toLocalDate()
     val reminderDate = dateTime.toLocalDate()
     

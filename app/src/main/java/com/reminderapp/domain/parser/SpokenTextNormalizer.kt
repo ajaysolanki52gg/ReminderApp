@@ -17,11 +17,25 @@ class SpokenTextNormalizer @Inject constructor() {
         text = text.replace(Regex("""(?i)\ba\s*\.?\s*m\.?\b"""), "am")
         text = text.replace(Regex("""\s+"""), " ").trim()
 
+        text = normalizeDevanagariHindi(text)
         text = replaceNumberWords(text)
         text = translateHinglish(text)
         text = expandSpokenClockPhrases(text)
         text = joinSpokenClockTimes(text)
         return text.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    private fun normalizeDevanagariHindi(input: String): String {
+        if (!input.any { it in '\u0900'..'\u097F' }) return input
+        var text = input.map { ch ->
+            if (ch in '\u0966'..'\u096F') ('0' + (ch - '\u0966')) else ch
+        }.joinToString("")
+
+        DEVANAGARI_MAP.forEach { (devanagari, roman) ->
+            text = Regex("""(?:^|(?<=\s))${Regex.escape(devanagari)}(?=\s|$|[,.!?।])""")
+                .replace(text, roman)
+        }
+        return text
     }
 
     private fun replaceNumberWords(input: String): String {
@@ -230,7 +244,7 @@ class SpokenTextNormalizer @Inject constructor() {
         )
 
         private val UNITS = mapOf(
-            "zero" to 0, "oh" to 0, "o" to 0,
+            "zero" to 0,
             "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
             "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9
         )
@@ -248,5 +262,72 @@ class SpokenTextNormalizer @Inject constructor() {
             Regex("""\b(\d{1,2})\s+(\d{1,2})\s*(am|pm)\b""", RegexOption.IGNORE_CASE)
         private val CLOCK_PLAIN =
             Regex("""\b(\d{1,2})\s+(\d{2})\b""")
+
+        private val DEVANAGARI_MAP = listOf(
+            "कल" to "kal",
+            "आज" to "aaj",
+            "परसों" to "parso",
+            "सुबह" to "subah",
+            "सवेरे" to "savere",
+            "दोपहर" to "dopahar",
+            "शाम" to "shaam",
+            "रात" to "raat",
+            "बजे" to "baje",
+            "मिनट" to "minute",
+            "घंटे" to "ghante",
+            "घंटा" to "ghanta",
+            "दिन" to "din",
+            "हफ्ते" to "hafte",
+            "हफ्ता" to "hafta",
+            "महीने" to "mahine",
+            "तारीख" to "tarikh",
+            "बाद" to "baad",
+            "में" to "mein",
+            "हर" to "har",
+            "रोज़" to "roz",
+            "रोज" to "roz",
+            "अगले" to "agle",
+            "सोमवार" to "somvar",
+            "मंगलवार" to "mangalvar",
+            "बुधवार" to "budhvar",
+            "गुरुवार" to "guruvar",
+            "वीरवार" to "veervar",
+            "शुक्रवार" to "shukravar",
+            "शनिवार" to "shanivar",
+            "रविवार" to "ravivar",
+            "साढ़े" to "saade",
+            "सवा" to "sava",
+            "पौने" to "paune",
+            "डेढ़" to "dedh",
+            "ढाई" to "dhai",
+            "आधे" to "aadhe",
+            "एक" to "ek",
+            "दो" to "do",
+            "तीन" to "teen",
+            "चार" to "char",
+            "पांच" to "paanch",
+            "पाँच" to "paanch",
+            "छह" to "chhe",
+            "सात" to "saat",
+            "आठ" to "aath",
+            "नौ" to "nau",
+            "दस" to "das",
+            "ग्यारह" to "gyarah",
+            "बारह" to "barah",
+            "पंद्रह" to "pandrah",
+            "बीस" to "bees",
+            "तीस" to "tees",
+            "चालीस" to "chalis",
+            "पचास" to "pachas",
+            "मुझे" to "mujhe",
+            "याद" to "yaad",
+            "दिलाना" to "dilana",
+            "दिला" to "dila",
+            "देना" to "dena",
+            "करना" to "karna",
+            "और" to "aur",
+            "को" to "ko",
+            "की" to "ki"
+        )
     }
 }

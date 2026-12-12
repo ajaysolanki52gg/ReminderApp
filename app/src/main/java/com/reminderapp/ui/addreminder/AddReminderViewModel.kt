@@ -54,15 +54,16 @@ class AddReminderViewModel @Inject constructor(
 
     private var speechLanguageTag: String = ""
     private var voiceStartGeneration = 0
+    private var hasExplicitNotificationMode = false
 
     init {
         viewModelScope.launch {
-            val settings = settingsRepository.settings.first()
-            speechLanguageTag = settings.speechLanguage
-            _uiState.update { it.copy(notificationMode = settings.defaultNotificationMode) }
-        }
-        viewModelScope.launch {
-            settingsRepository.settings.collect { speechLanguageTag = it.speechLanguage }
+            settingsRepository.settings.collect { settings ->
+                speechLanguageTag = settings.speechLanguage
+                if (!hasExplicitNotificationMode) {
+                    _uiState.update { it.copy(notificationMode = settings.defaultNotificationMode) }
+                }
+            }
         }
         // Prefill from a reminder parsed on the Home screen's assistant bar, if the user tapped
         // "Edit" to bring it here rather than saving it directly.
@@ -73,6 +74,8 @@ class AddReminderViewModel @Inject constructor(
     fun stashForEdit(reminder: Reminder) = pendingReminderHolder.set(reminder)
 
     fun loadReminder(reminderId: Long) {
+        if (_uiState.value.editingReminderId == reminderId) return
+        hasExplicitNotificationMode = true
         viewModelScope.launch {
             val reminder = repository.getReminderById(reminderId) ?: return@launch
             _uiState.update {
@@ -98,7 +101,10 @@ class AddReminderViewModel @Inject constructor(
     fun updateDescription(value: String) = _uiState.update { it.copy(description = value) }
     fun updateDate(value: LocalDate) = _uiState.update { it.copy(selectedDate = value) }
     fun updateTime(value: LocalTime) = _uiState.update { it.copy(selectedTime = value) }
-    fun updateNotificationMode(value: NotificationMode) = _uiState.update { it.copy(notificationMode = value) }
+    fun updateNotificationMode(value: NotificationMode) {
+        hasExplicitNotificationMode = true
+        _uiState.update { it.copy(notificationMode = value) }
+    }
 
     fun updateReminderType(type: ReminderType) {
         val recurrenceType = when (type) {
@@ -151,6 +157,7 @@ class AddReminderViewModel @Inject constructor(
     }
 
     fun prefillFromParsed(reminder: Reminder) {
+        hasExplicitNotificationMode = true
         _uiState.update {
             it.copy(
                 title = reminder.title,
@@ -197,6 +204,7 @@ class AddReminderViewModel @Inject constructor(
 
     fun saveReminder(prefilled: Reminder? = null) {
         val state = _uiState.value
+        if (state.isSaving) return
         val chosenDateTime = LocalDateTime.of(state.selectedDate, state.selectedTime)
         // Weekly on chosen days: start on the first selected day from the chosen date onwards
         // (e.g. "Weekdays" picked on a Saturday starts on Monday).
@@ -227,7 +235,7 @@ class AddReminderViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true) }
+            _uiState.update { it.copy(isSaving = true, error = null, saveSuccess = false) }
             try {
                 val savedId = if (state.isEditMode && state.editingReminderId != null) {
                     scheduler.cancel(state.editingReminderId)
@@ -245,6 +253,8 @@ class AddReminderViewModel @Inject constructor(
     }
 
     fun clearError() = _uiState.update { it.copy(error = null) }
+
+    fun resetSaveState() = _uiState.update { it.copy(saveSuccess = false, error = null) }
 
     override fun onCleared() {
         super.onCleared()

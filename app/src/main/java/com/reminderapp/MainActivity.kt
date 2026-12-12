@@ -9,14 +9,21 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.rememberNavController
+import com.reminderapp.data.repository.AppSettings
+import com.reminderapp.data.repository.SettingsRepository
 import com.reminderapp.ui.ReminderNavGraph
 import com.reminderapp.ui.theme.ReminderAppTheme
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+
+    @Inject lateinit var settingsRepository: SettingsRepository
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -35,7 +42,11 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            ReminderAppTheme {
+            val settings by settingsRepository.settings.collectAsState(initial = AppSettings())
+            ReminderAppTheme(
+                themeMode = settings.themeMode,
+                themePalette = settings.themePalette
+            ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val navController = rememberNavController()
                     ReminderNavGraph(navController = navController)

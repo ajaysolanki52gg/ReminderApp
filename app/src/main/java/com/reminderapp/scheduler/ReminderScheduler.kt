@@ -1,6 +1,7 @@
 package com.reminderapp.scheduler
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -61,6 +62,9 @@ class ReminderScheduler @Inject constructor(
 
         // Cancel work
         WorkManager.getInstance(context).cancelUniqueWork("reminder_$reminderId")
+
+        // Dismiss any active notification for this reminder
+        context.getSystemService(NotificationManager::class.java)?.cancel(reminderId.toInt())
     }
 
     suspend fun cancelAll() {

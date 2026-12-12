@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -17,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reminderapp.data.repository.ReminderRepository
 import com.reminderapp.domain.model.*
 import com.reminderapp.scheduler.ReminderScheduler
+import com.reminderapp.ui.theme.GlassBackdrop
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -37,7 +39,11 @@ class ReminderDetailViewModel @Inject constructor(
     private val _deleted = MutableStateFlow(false)
     val deleted: StateFlow<Boolean> = _deleted.asStateFlow()
 
+    private var loadedReminderId: Long? = null
+
     fun loadReminder(id: Long) {
+        if (loadedReminderId == id) return
+        loadedReminderId = id
         repository.getReminderByIdFlow(id)
             .onEach { _reminder.value = it }
             .launchIn(viewModelScope)
@@ -82,10 +88,13 @@ fun ReminderDetailScreen(
     val dateFormatter = DateTimeFormatter.ofPattern("EEEE, MMMM dd, yyyy")
     val timeFormatter = DateTimeFormatter.ofPattern("hh:mm a")
 
+    GlassBackdrop {
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = { Text("Reminder Detail") },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
@@ -213,6 +222,7 @@ fun ReminderDetailScreen(
         ) {
             CircularProgressIndicator()
         }
+    }
     }
 
     if (showDeleteDialog) {

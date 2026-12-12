@@ -8,6 +8,8 @@ import com.reminderapp.domain.model.RecurrenceType
 import com.reminderapp.domain.model.ReminderStatus
 import com.reminderapp.scheduler.ReminderScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
@@ -21,9 +23,11 @@ data class HomeUiState(
     val missedCount: Int = 0,
     val isLoading: Boolean = true,
     val isCompletedExpanded: Boolean = false,
-    val isMissedExpanded: Boolean = false
+    val isMissedExpanded: Boolean = false,
+    val currentTime: LocalDateTime = LocalDateTime.now()
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val repository: ReminderRepository,
@@ -33,16 +37,32 @@ class HomeViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
+    private val _currentTime = MutableStateFlow(LocalDateTime.now())
+
     init {
         observeReminders()
-        markOverdueAsMissed()
+        startClockTicker()
+    }
+
+    private fun startClockTicker() {
+        viewModelScope.launch {
+            while (true) {
+                refreshNow()
+                delay(30_000L)
+            }
+        }
+    }
+
+    fun refreshNow() {
+        val now = LocalDateTime.now()
+        _currentTime.value = now
+        _uiState.update { it.copy(currentTime = now) }
+        markOverdueAsMissed(now)
     }
 
     private fun observeReminders() {
-        val now = LocalDateTime.now()
-
         combine(
-            repository.getAllUpcomingReminders(now),
+            _currentTime.flatMapLatest { now -> repository.getAllUpcomingReminders(now) },
             repository.getCompletedReminders(),
             repository.getMissedReminders(),
             repository.getCompletedCount(),
@@ -61,9 +81,9 @@ class HomeViewModel @Inject constructor(
         }.launchIn(viewModelScope)
     }
 
-    private fun markOverdueAsMissed() {
+    private fun markOverdueAsMissed(now: LocalDateTime = LocalDateTime.now()) {
         viewModelScope.launch {
-            val overdue = repository.getOverdueReminders(LocalDateTime.now())
+            val overdue = repository.getOverdueReminders(now)
             overdue.forEach { reminder ->
                 if (reminder.recurrenceType == RecurrenceType.NONE) {
                     repository.updateStatus(reminder.id, ReminderStatus.MISSED)

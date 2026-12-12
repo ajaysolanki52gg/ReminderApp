@@ -1,6 +1,7 @@
 package com.reminderapp.notification
 
 import android.app.KeyguardManager
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
@@ -8,11 +9,21 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.text.TextUtils
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
@@ -25,10 +36,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reminderapp.data.repository.AppSettings
 import com.reminderapp.data.repository.ReminderRepository
+import com.reminderapp.data.repository.SettingsRepository
 import com.reminderapp.domain.model.ReminderStatus
 import com.reminderapp.scheduler.ReminderScheduler
 import com.reminderapp.ui.components.SnoozeSelector
+import com.reminderapp.ui.theme.GlassBackdrop
 import com.reminderapp.ui.theme.ReminderAppTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +55,7 @@ import javax.inject.Inject
 class AlarmActivity : ComponentActivity() {
 
     @Inject lateinit var repository: ReminderRepository
+    @Inject lateinit var settingsRepository: SettingsRepository
     @Inject lateinit var notificationHelper: NotificationHelper
     @Inject lateinit var scheduler: ReminderScheduler
 
@@ -60,7 +75,11 @@ class AlarmActivity : ComponentActivity() {
         startVibration()
 
         setContent {
-            ReminderAppTheme {
+            val settings by settingsRepository.settings.collectAsState(initial = AppSettings())
+            ReminderAppTheme(
+                themeMode = settings.themeMode,
+                themePalette = settings.themePalette
+            ) {
                 AlarmScreen(
                     title = title,
                     description = description,
@@ -72,8 +91,8 @@ class AlarmActivity : ComponentActivity() {
                                 val reminder = repository.getReminderById(reminderId)
                                 reminder?.let { scheduler.resumeSeries(it) }
                             }
+                            notificationHelper.cancelNotification(reminderId)
                         }
-                        notificationHelper.cancelNotification(reminderId)
                         finish()
                     },
                     onComplete = {
@@ -84,8 +103,8 @@ class AlarmActivity : ComponentActivity() {
                                 val reminder = repository.getReminderById(reminderId)
                                 reminder?.let { scheduler.resumeSeries(it) }
                             }
+                            notificationHelper.cancelNotification(reminderId)
                         }
-                        notificationHelper.cancelNotification(reminderId)
                         finish()
                     },
                     onSnoozeMinutes = { minutes ->
@@ -94,8 +113,8 @@ class AlarmActivity : ComponentActivity() {
                             CoroutineScope(Dispatchers.IO).launch {
                                 scheduler.snooze(reminderId, minutes)
                             }
+                            notificationHelper.cancelNotification(reminderId)
                         }
-                        notificationHelper.cancelNotification(reminderId)
                         finish()
                     },
                     onSnoozeDateTime = { dateTime ->
@@ -104,8 +123,8 @@ class AlarmActivity : ComponentActivity() {
                             CoroutineScope(Dispatchers.IO).launch {
                                 scheduler.snooze(reminderId, dateTime)
                             }
+                            notificationHelper.cancelNotification(reminderId)
                         }
-                        notificationHelper.cancelNotification(reminderId)
                         finish()
                     }
                 )
@@ -131,17 +150,41 @@ class AlarmActivity : ComponentActivity() {
     }
 
     private fun startAlarmSound() {
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            mediaPlayer = MediaPlayer().apply {
-                setDataSource(this@AlarmActivity, uri)
-                isLooping = true
-                prepare()
-                start()
+        val candidateUris = listOfNotNull(
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        )
+        val alarmAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        for (uri in candidateUris) {
+            try {
+                val player = MediaPlayer().apply {
+                    setAudioAttributes(alarmAttributes)
+                    setDataSource(this@AlarmActivity, uri)
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+                mediaPlayer = player
+                return
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
+        showRingtoneLoadFailedToast("Could not load alarm sound (vibration only)")
+    }
+    
+    private fun showRingtoneLoadFailedToast(message: String?) {
+        val toast = Toast.makeText(
+            this@AlarmActivity,
+            message ?: "Could not load alarm sound (vibration only)",
+            Toast.LENGTH_SHORT
+        )
+        toast.show()
     }
 
     private fun startVibration() {
@@ -161,10 +204,16 @@ class AlarmActivity : ComponentActivity() {
     }
 
     private fun stopAlarm() {
-        mediaPlayer?.stop()
-        mediaPlayer?.release()
+        runCatching {
+            mediaPlayer?.let { player ->
+                if (player.isPlaying) {
+                    player.stop()
+                }
+                player.release()
+            }
+        }
         mediaPlayer = null
-        vibrator?.cancel()
+        runCatching { vibrator?.cancel() }
     }
 
     override fun onDestroy() {
@@ -184,23 +233,17 @@ private fun AlarmScreen(
 ) {
     var showSnoozeOptions by remember { mutableStateOf(false) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.Center
-    ) {
+    GlassBackdrop {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier = Modifier.padding(32.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Alarm,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(80.dp)
-            )
+            PulsingAlarmOrb()
 
             Text(
                 text = title,
@@ -247,6 +290,51 @@ private fun AlarmScreen(
                     onSnoozeMinutes = onSnoozeMinutes,
                     onSnoozeDateTime = onSnoozeDateTime,
                     onCancel = { showSnoozeOptions = false }
+                )
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun PulsingAlarmOrb() {
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val infiniteTransition = rememberInfiniteTransition(label = "alarmPulse")
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse"
+    )
+
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(160.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val baseRadius = 46.dp.toPx()
+            listOf(0f, 0.5f).forEach { offset ->
+                val phase = (pulse + offset) % 1f
+                val r = baseRadius + phase * 34.dp.toPx()
+                drawCircle(
+                    color = (if (offset == 0f) primary else secondary).copy(alpha = (1f - phase) * 0.28f),
+                    radius = r
+                )
+            }
+        }
+        Surface(
+            modifier = Modifier.size(92.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Alarm,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(48.dp)
                 )
             }
         }

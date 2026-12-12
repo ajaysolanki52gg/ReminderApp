@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -24,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reminderapp.domain.model.NotificationMode
 import com.reminderapp.domain.model.ReminderType
 import com.reminderapp.domain.model.RecurrenceType
+import com.reminderapp.ui.theme.GlassBackdrop
 import com.reminderapp.util.requestAlarmReliabilityPermissionsIfNeeded
 import java.time.LocalDate
 import java.time.LocalTime
@@ -58,13 +60,16 @@ fun AddReminderScreen(
         }
     }
 
+    GlassBackdrop {
     Scaffold(
+        containerColor = Color.Transparent,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
                     Text(if (uiState.isEditMode) "Edit Reminder" else "New Reminder")
                 },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back")
@@ -248,6 +253,7 @@ fun AddReminderScreen(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
     }
 
     // ─── Date Picker Dialog ────────────────────────────────────────────────────

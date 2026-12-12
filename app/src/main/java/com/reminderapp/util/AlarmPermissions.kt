@@ -19,7 +19,12 @@ fun Context.requestAlarmReliabilityPermissionsIfNeeded() {
         val alarmManager = getSystemService(AlarmManager::class.java)
         if (alarmManager?.canScheduleExactAlarms() == false) {
             try {
-                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:$packageName")
+                    )
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
             }

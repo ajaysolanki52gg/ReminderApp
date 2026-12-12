@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -15,6 +16,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,14 +56,15 @@ class SpeechRecognitionManager @Inject constructor(
 
     private var currentSessionId = 0
     private var isListeningRequested = false
+    private var isStopping = false
     private var accumulatedText = ""
     private var latestMergedText = ""
     private var retryCount = 0
     private var languageTag: String = SpeechLanguages.DEVICE_DEFAULT
     private var hasCuedReady = false
 
-    /** Set once the on-device recognizer has failed for a language, so we stop trying it. */
-    private var onDeviceDisabledForTag: String? = null
+    /** Language tags for which the on-device recognizer has failed, so we skip trying it again. */
+    private val onDeviceDisabledForTags: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private var usingOnDevice = false
 
     private val _state = MutableStateFlow<SpeechState>(SpeechState.Idle)
@@ -89,6 +92,7 @@ class SpeechRecognitionManager @Inject constructor(
 
         this.languageTag = languageTag
         isListeningRequested = true
+        isStopping = false
         currentSessionId++
         val sessionId = currentSessionId
         retryCount = 0
@@ -107,13 +111,13 @@ class SpeechRecognitionManager @Inject constructor(
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
 
     private fun createRecognizer(): SpeechRecognizer {
-        val tryOnDevice = isOnDeviceAvailable() && onDeviceDisabledForTag != languageTag
+        val tryOnDevice = isOnDeviceAvailable() && languageTag !in onDeviceDisabledForTags
         if (tryOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 usingOnDevice = true
                 return SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             } catch (_: Exception) {
-                onDeviceDisabledForTag = languageTag
+                onDeviceDisabledForTags.add(languageTag)
             }
         }
         usingOnDevice = false
@@ -171,11 +175,19 @@ class SpeechRecognitionManager @Inject constructor(
 
                 val heard = latestMergedText.ifBlank { accumulatedText }.trim()
 
-                // The on-device engine doesn't have this language (or its pack isn't
+                // The on-device engine can't handle this language (or its pack isn't
                 // downloaded): silently switch to the regular recognizer and carry on.
-                if (usingOnDevice && heard.isEmpty() && error in ON_DEVICE_FALLBACK_ERRORS) {
-                    onDeviceDisabledForTag = languageTag
-                    mainHandler.post { createAndStartInternal(sessionId) }
+                if (usingOnDevice &&
+                    heard.isEmpty() &&
+                    error in ON_DEVICE_FALLBACK_ERRORS &&
+                    SpeechRecognizer.isRecognitionAvailable(context)
+                ) {
+                    onDeviceDisabledForTags.add(languageTag)
+                    mainHandler.postDelayed({
+                        if (sessionId == currentSessionId && (isListeningRequested || isStopping)) {
+                            createAndStartInternal(sessionId)
+                        }
+                    }, FALLBACK_DELAY_MS)
                     return
                 }
 
@@ -184,6 +196,12 @@ class SpeechRecognitionManager @Inject constructor(
                 // heard something, that IS the result - don't throw it away.
                 if (heard.isNotEmpty() && error in END_OF_UTTERANCE_ERRORS) {
                     finishWith(heard)
+                    return
+                }
+
+                // User explicitly tapped Done before partials arrived: return cleanly to Idle.
+                if (isStopping && heard.isEmpty() && error in END_OF_UTTERANCE_ERRORS) {
+                    finishOrIdle()
                     return
                 }
 
@@ -254,6 +272,7 @@ class SpeechRecognitionManager @Inject constructor(
     private fun finishWith(text: String) {
         currentSessionId++
         isListeningRequested = false
+        isStopping = false
         _isListening.value = false
         _readyForSpeech.value = false
         _audioLevel.value = 0f
@@ -265,6 +284,7 @@ class SpeechRecognitionManager @Inject constructor(
     private fun failSession(message: String, recoverable: Boolean = true) {
         currentSessionId++
         isListeningRequested = false
+        isStopping = false
         _isListening.value = false
         _readyForSpeech.value = false
         _audioLevel.value = 0f
@@ -288,23 +308,26 @@ class SpeechRecognitionManager @Inject constructor(
     private fun buildRecognizerIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        val locale = resolveLocale()
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale.toLanguageTag())
+        val tag = languageTag.trim()
+        if (tag.isNotEmpty()) {
+            val localeTag = Locale.forLanguageTag(tag).toLanguageTag()
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+        }
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500)
-        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500)
-    }
-
-    private fun resolveLocale(): Locale {
-        val tag = languageTag.trim()
-        return if (tag.isEmpty()) Locale.getDefault() else Locale.forLanguageTag(tag)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
     }
 
     private fun cueReady() {
         try {
-            val vibrator = context.getSystemService(Vibrator::class.java) ?: return
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
             } else {
@@ -338,6 +361,7 @@ class SpeechRecognitionManager @Inject constructor(
         if (!isListeningRequested) return
         val sessionId = currentSessionId
         isListeningRequested = false
+        isStopping = true
         mainHandler.removeCallbacksAndMessages(null)
 
         val recognizer = speechRecognizer
@@ -363,6 +387,7 @@ class SpeechRecognitionManager @Inject constructor(
             finishWith(text)
         } else {
             currentSessionId++
+            isStopping = false
             _isListening.value = false
             _readyForSpeech.value = false
             _audioLevel.value = 0f
@@ -375,6 +400,7 @@ class SpeechRecognitionManager @Inject constructor(
     fun cancel() {
         currentSessionId++
         isListeningRequested = false
+        isStopping = false
         _isListening.value = false
         _readyForSpeech.value = false
         _audioLevel.value = 0f
@@ -392,6 +418,7 @@ class SpeechRecognitionManager @Inject constructor(
         }
     }
 
+    /** Resets the current speech session state back to Idle. */
     fun resetState() {
         cancel()
         retryCount = 0
@@ -403,11 +430,15 @@ class SpeechRecognitionManager @Inject constructor(
     companion object {
         private const val MAX_RETRIES = 2
         private const val RETRY_DELAY_MS = 350L
+        private const val FALLBACK_DELAY_MS = 150L
         private const val STOP_GRACE_MS = 1500L
 
-        // SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED / ERROR_LANGUAGE_UNAVAILABLE (API 31).
+        // SpeechRecognizer errors added in API 31-33.
+        private const val ERROR_TOO_MANY_REQUESTS = 10
+        private const val ERROR_SERVER_DISCONNECTED = 11
         private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
         private const val ERROR_LANGUAGE_UNAVAILABLE = 13
+        private const val ERROR_CANNOT_CHECK_SUPPORT = 14
 
         private val END_OF_UTTERANCE_ERRORS = setOf(
             SpeechRecognizer.ERROR_NO_MATCH,
@@ -424,11 +455,15 @@ class SpeechRecognitionManager @Inject constructor(
 
         /** Errors from the on-device engine that mean "use the regular recognizer instead". */
         private val ON_DEVICE_FALLBACK_ERRORS = setOf(
+            ERROR_TOO_MANY_REQUESTS,
+            ERROR_SERVER_DISCONNECTED,
             ERROR_LANGUAGE_NOT_SUPPORTED,
             ERROR_LANGUAGE_UNAVAILABLE,
+            ERROR_CANNOT_CHECK_SUPPORT,
             SpeechRecognizer.ERROR_SERVER,
             SpeechRecognizer.ERROR_CLIENT,
-            SpeechRecognizer.ERROR_NETWORK
+            SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY
         )
     }
 }

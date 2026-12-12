@@ -1,7 +1,5 @@
 package com.reminderapp.ui.home
 
-import com.reminderapp.ui.theme.StatusColors
-
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -21,6 +19,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reminderapp.domain.model.Reminder
 import com.reminderapp.ui.components.AssistantInputBar
@@ -28,6 +29,9 @@ import com.reminderapp.ui.components.VoiceAssistantOverlay
 import com.reminderapp.ui.components.ReminderCard
 import com.reminderapp.ui.components.SectionHeader
 import com.reminderapp.ui.components.SnoozeSelector
+import com.reminderapp.ui.theme.GlassBackdrop
+import com.reminderapp.ui.theme.LocalIsGlassTheme
+import com.reminderapp.ui.theme.glassBorder
 import java.time.LocalDateTime
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -40,13 +44,25 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showAssistantBar by remember { mutableStateOf(false) }
     var showVoiceOverlay by remember { mutableStateOf(false) }
     var showActionMenu by remember { mutableStateOf(false) }
     var snoozeReminder by remember { mutableStateOf<Reminder?>(null) }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    GlassBackdrop {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         floatingActionButton = {
             AnimatedVisibility(
                 visible = !showAssistantBar && !showVoiceOverlay,
@@ -84,6 +100,7 @@ fun HomeScreen(
                 ) {
                     HomeHeader(
                         upcomingCount = uiState.upcomingReminders.size,
+                        currentTime = uiState.currentTime,
                         onSettingsClick = onNavigateToSettings
                     )
                     
@@ -96,6 +113,7 @@ fun HomeScreen(
                         ReminderSection(
                             title = "Upcoming",
                             reminders = uiState.upcomingReminders,
+                            currentTime = uiState.currentTime,
                             isExpanded = true,
                             onToggle = null,
                             onNavigateToDetail = onNavigateToDetail,
@@ -108,6 +126,7 @@ fun HomeScreen(
                         ReminderSection(
                             title = "Completed",
                             reminders = uiState.completedReminders,
+                            currentTime = uiState.currentTime,
                             isExpanded = uiState.isCompletedExpanded,
                             onToggle = { viewModel.toggleCompletedExpanded() },
                             onNavigateToDetail = onNavigateToDetail,
@@ -120,6 +139,7 @@ fun HomeScreen(
                         ReminderSection(
                             title = "Missed",
                             reminders = uiState.missedReminders,
+                            currentTime = uiState.currentTime,
                             isExpanded = uiState.isMissedExpanded,
                             onToggle = { viewModel.toggleMissedExpanded() },
                             onNavigateToDetail = onNavigateToDetail,
@@ -192,11 +212,18 @@ fun HomeScreen(
             }
         }
     }
+    }
 }
 
 @Composable
-private fun HomeHeader(upcomingCount: Int, onSettingsClick: () -> Unit) {
-    val today = remember { java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM")) }
+private fun HomeHeader(
+    upcomingCount: Int,
+    currentTime: LocalDateTime,
+    onSettingsClick: () -> Unit
+) {
+    val today = remember(currentTime.toLocalDate()) {
+        currentTime.toLocalDate().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM"))
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -212,17 +239,24 @@ private fun HomeHeader(upcomingCount: Int, onSettingsClick: () -> Unit) {
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            IconButton(
+            val isGlass = LocalIsGlassTheme.current
+            Surface(
                 onClick = onSettingsClick,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                shape = CircleShape,
+                color = if (isGlass) MaterialTheme.colorScheme.surfaceContainerLowest
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = if (isGlass) glassBorder() else null
             ) {
-                Icon(
-                    Icons.Default.Settings,
-                    contentDescription = "Settings",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Box(
+                    modifier = Modifier.size(44.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
         Text(
@@ -245,6 +279,7 @@ private fun HomeHeader(upcomingCount: Int, onSettingsClick: () -> Unit) {
 private fun ReminderSection(
     title: String,
     reminders: List<Reminder>,
+    currentTime: LocalDateTime,
     isExpanded: Boolean,
     onToggle: (() -> Unit)?,
     onNavigateToDetail: (Long) -> Unit,
@@ -274,89 +309,22 @@ private fun ReminderSection(
                     modifier = Modifier.padding(bottom = 12.dp)
                 ) {
                     reminders.forEach { reminder ->
-                        // key(): without it the swipe state belongs to the list *position*, so
-                        // after one card is swiped away the next card inherits "dismissed".
                         key(reminder.id) {
-                        SwipeableReminderItem(
-                            reminder = reminder,
-                            onTap = { onNavigateToDetail(reminder.id) },
-                            onMarkComplete = if (onMarkComplete != null) { { onMarkComplete(reminder.id) } } else null,
-                            onDelete = { onDelete(reminder.id) },
-                            onEdit = if (onEdit != null) { { onEdit(reminder.id) } } else null,
-                            onSnooze = if (onSnooze != null) { { onSnooze(reminder) } } else null
-                        )
+                            ReminderCard(
+                                reminder = reminder,
+                                currentTime = currentTime,
+                                onTap = { onNavigateToDetail(reminder.id) },
+                                onMarkComplete = if (onMarkComplete != null) { { onMarkComplete(reminder.id) } } else null,
+                                onDelete = { onDelete(reminder.id) },
+                                onEdit = if (onEdit != null) { { onEdit(reminder.id) } } else null,
+                                onSnooze = if (onSnooze != null) { { onSnooze(reminder) } } else null
+                            )
                         }
                     }
                 }
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SwipeableReminderItem(
-    reminder: Reminder,
-    onTap: () -> Unit,
-    onMarkComplete: (() -> Unit)?,
-    onDelete: () -> Unit,
-    onEdit: (() -> Unit)?,
-    onSnooze: (() -> Unit)?
-) {
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    onSnooze?.invoke()
-                    false
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    // Return false so the card snaps back; the list update moves it to
-                    // Completed (or, for a recurring reminder, to its next occurrence).
-                    onMarkComplete?.invoke()
-                    false
-                }
-                else -> false
-            }
-        }
-    )
-
-    SwipeToDismissBox(
-        state = dismissState,
-        backgroundContent = {
-            val color = when (dismissState.dismissDirection) {
-                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primary
-                SwipeToDismissBoxValue.EndToStart -> StatusColors.completed
-                else -> Color.Transparent
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(MaterialTheme.shapes.large)
-                    .background(color)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd)
-                    Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                Icon(
-                    imageVector = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd)
-                        Icons.Default.Schedule else Icons.Default.Check,
-                    contentDescription = null,
-                    tint = Color.White
-                )
-            }
-        },
-        content = {
-            ReminderCard(
-                reminder = reminder,
-                onTap = onTap,
-                onMarkComplete = onMarkComplete,
-                onDelete = onDelete,
-                onEdit = onEdit,
-                onSnooze = onSnooze
-            )
-        }
-    )
 }
 
 @Composable
@@ -466,10 +434,13 @@ private fun ActionMenuItem(
     iconColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     iconBackground: Color = MaterialTheme.colorScheme.surfaceContainerHighest
 ) {
+    val isGlass = LocalIsGlassTheme.current
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = if (isGlass) MaterialTheme.colorScheme.surfaceContainerLowest
+        else MaterialTheme.colorScheme.surfaceContainer,
+        border = if (isGlass) glassBorder() else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

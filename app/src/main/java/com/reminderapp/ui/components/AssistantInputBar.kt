@@ -10,7 +10,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -24,10 +33,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -37,26 +49,37 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.reminderapp.domain.model.Reminder
 import com.reminderapp.domain.model.RecurrenceType
 import com.reminderapp.domain.model.recurrenceLabel
 import com.reminderapp.ui.addreminder.AddReminderViewModel
+import com.reminderapp.ui.theme.LocalIsGlassTheme
+import com.reminderapp.ui.theme.glassBorder
 import java.time.format.DateTimeFormatter
+import kotlin.math.PI
+import kotlin.math.sin
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AssistantInputBar(
     onDismiss: () -> Unit,
     onNavigateToAddReminder: () -> Unit,
-    viewModel: AddReminderViewModel = hiltViewModel()
+    viewModel: AddReminderViewModel = hiltViewModel(key = "assistant_bar")
 ) {
     var inputText by remember { mutableStateOf("") }
     var parsedReminder by remember { mutableStateOf<Reminder?>(null) }
     var parseConfidence by remember { mutableFloatStateOf(1f) }
     var permissionDenied by remember { mutableStateOf(false) }
+    var ownsSession by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -64,6 +87,7 @@ fun AssistantInputBar(
         if (granted) {
             permissionDenied = false
             keyboardController?.hide()
+            ownsSession = true
             viewModel.startVoiceInput()
         } else {
             permissionDenied = true
@@ -76,6 +100,8 @@ fun AssistantInputBar(
         ) {
             permissionDenied = false
             keyboardController?.hide()
+            viewModel.clearError()
+            ownsSession = true
             viewModel.startVoiceInput()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -87,13 +113,43 @@ fun AssistantInputBar(
     val readyForSpeech by viewModel.readyForSpeech.collectAsState()
     val audioLevel by viewModel.audioLevel.collectAsState()
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && permissionDenied) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    permissionDenied = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     DisposableEffect(Unit) {
-        onDispose { viewModel.cancelVoiceInput() }
+        onDispose {
+            if (ownsSession) {
+                ownsSession = false
+                viewModel.cancelVoiceInput()
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.saveSuccess) {
+        if (uiState.saveSuccess) {
+            viewModel.resetSaveState()
+            onDismiss()
+        }
     }
 
     val submit: () -> Unit = {
         if (inputText.isNotBlank()) {
-            viewModel.cancelVoiceInput()
+            if (ownsSession) {
+                ownsSession = false
+                viewModel.cancelVoiceInput()
+            }
+            viewModel.clearError()
             val result = viewModel.parseInput(inputText)
             parsedReminder = viewModel.buildReminderFromParse(result)
             parseConfidence = result.confidence
@@ -101,7 +157,8 @@ fun AssistantInputBar(
         }
     }
 
-    LaunchedEffect(speechState) {
+    LaunchedEffect(speechState, ownsSession) {
+        if (!ownsSession) return@LaunchedEffect
         when (val state = speechState) {
             is com.reminderapp.speech.SpeechState.PartialResult -> {
                 if (isListening) inputText = state.text
@@ -112,14 +169,19 @@ fun AssistantInputBar(
                     val result = viewModel.parseInput(state.text)
                     parsedReminder = viewModel.buildReminderFromParse(result)
                     parseConfidence = result.confidence
+                    ownsSession = false
                     viewModel.resetSpeechState()
                 }
+            }
+            is com.reminderapp.speech.SpeechState.Error -> {
+                ownsSession = false
             }
             else -> {}
         }
     }
 
     LaunchedEffect(Unit) {
+        viewModel.resetSaveState()
         focusRequester.requestFocus()
     }
 
@@ -129,6 +191,7 @@ fun AssistantInputBar(
     val previewFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d · h:mm a") }
     val examplePhrases = listOf("in 10 minutes", "kal subah 9 baje", "tomorrow 5pm", "every Monday 8am")
 
+    val isGlass = LocalIsGlassTheme.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -136,13 +199,20 @@ fun AssistantInputBar(
             .imePadding()
             .padding(16.dp),
         shape = MaterialTheme.shapes.extraLarge,
-        tonalElevation = 2.dp,
-        shadowElevation = 8.dp,
+        tonalElevation = if (isGlass) 0.dp else 2.dp,
+        shadowElevation = if (isGlass) 12.dp else 8.dp,
+        border = if (isGlass) glassBorder() else null,
         color = MaterialTheme.colorScheme.surface,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             IconButton(
-                onClick = onDismiss,
+                onClick = {
+                    if (ownsSession) {
+                        ownsSession = false
+                        viewModel.cancelVoiceInput()
+                    }
+                    onDismiss()
+                },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
@@ -332,36 +402,60 @@ fun AssistantInputBar(
         ConfirmationSheet(
             reminder = reminder,
             confidence = parseConfidence,
-            onSave = {
-                viewModel.saveReminder(reminder)
-                onDismiss()
-            },
+            errorMessage = uiState.error,
+            onSave = { viewModel.saveReminder(reminder) },
             onEdit = {
+                viewModel.clearError()
                 viewModel.stashForEdit(reminder)
                 onNavigateToAddReminder()
                 onDismiss()
             },
-            onCancel = { parsedReminder = null }
+            onCancel = {
+                viewModel.clearError()
+                parsedReminder = null
+            }
         )
     }
 }
 
 @Composable
 private fun VoiceLevelIndicator(level: Float, modifier: Modifier = Modifier) {
-    val barWeights = listOf(0.5f, 1f, 0.7f, 0.9f)
-    Row(
-        modifier = modifier.height(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        barWeights.forEach { weight ->
-            val target = (0.25f + level * weight).coerceIn(0.2f, 1f)
-            val animatedFraction by animateFloatAsState(targetValue = target, label = "voiceBar")
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight(animatedFraction)
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val smoothLevel by animateFloatAsState(
+        targetValue = level,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow),
+        label = "voiceLevel"
+    )
+    val infiniteTransition = rememberInfiniteTransition(label = "inlineVoice")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "inlinePhase"
+    )
+
+    Canvas(modifier = modifier.size(width = 30.dp, height = 18.dp)) {
+        val weights = listOf(0.45f, 0.72f, 0.92f, 1f, 0.92f, 0.72f, 0.45f)
+        val barWidth = 2.4.dp.toPx()
+        val gap = (size.width - barWidth * weights.size) / (weights.size - 1)
+        val centerY = size.height / 2f
+        val brush = Brush.verticalGradient(listOf(primary, secondary))
+
+        weights.forEachIndexed { idx, w ->
+            val ripple = (sin(phase * 2f + idx * 0.9f) + 1f) * 0.5f
+            val fraction = (0.22f + smoothLevel * 0.78f) * (0.55f + 0.45f * ripple) * w
+            val halfH = (size.height * fraction.coerceIn(0.18f, 1f)) / 2f
+            val x = idx * (barWidth + gap) + barWidth / 2f
+            drawLine(
+                brush = brush,
+                start = Offset(x, centerY - halfH),
+                end = Offset(x, centerY + halfH),
+                strokeWidth = barWidth,
+                cap = StrokeCap.Round
             )
         }
     }
@@ -372,6 +466,7 @@ private fun VoiceLevelIndicator(level: Float, modifier: Modifier = Modifier) {
 fun ConfirmationSheet(
     reminder: Reminder,
     confidence: Float = 1f,
+    errorMessage: String? = null,
     onSave: () -> Unit,
     onEdit: () -> Unit,
     onCancel: () -> Unit
@@ -387,6 +482,7 @@ fun ConfirmationSheet(
         ConfirmationContent(
             reminder = reminder,
             confidence = confidence,
+            errorMessage = errorMessage,
             onSave = onSave,
             onEdit = onEdit,
             onCancel = onCancel
@@ -398,6 +494,7 @@ fun ConfirmationSheet(
 fun ConfirmationContent(
     reminder: Reminder,
     confidence: Float = 1f,
+    errorMessage: String? = null,
     onSave: () -> Unit,
     onEdit: () -> Unit,
     onCancel: () -> Unit
@@ -505,6 +602,20 @@ fun ConfirmationContent(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+                }
+            }
+
+            if (errorMessage != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
 
